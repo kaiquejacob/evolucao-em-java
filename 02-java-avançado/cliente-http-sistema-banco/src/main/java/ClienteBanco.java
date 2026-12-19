@@ -9,6 +9,7 @@ import java.time.Duration;
 import java.util.Base64;
 import java.util.NoSuchElementException;
 import java.util.Scanner;
+import java.util.StringJoiner;
 
 public class ClienteBanco {
 
@@ -27,23 +28,29 @@ public class ClienteBanco {
                         1 - Verificar disponibilidade da API
                         2 - Cadastrar conta fictícia
                         3 - Consultar minha conta
-                        4 - Depositar saldo fictício
-                        5 - Sacar
-                        6 - Transferir
-                        7 - Consultar meu extrato
+                        4 - Atualizar meus dados cadastrais
+                        5 - Alterar minha senha
+                        6 - Consultar meu extrato
+                        7 - Depositar saldo fictício
+                        8 - Sacar
+                        9 - Transferir
+                        10 - Encerrar minha conta
                         0 - Sair
                         """);
 
                 try {
                     switch (ler(teclado, "Opção").strip()) {
-                        case "1" -> enviar(cliente, "/actuator/health", null, null);
+                        case "1" -> enviar(cliente, "GET", "/actuator/health", null, null);
                         case "2" -> cadastrar(teclado, cliente);
-                        case "3" -> enviar(cliente, "/contas/me", autenticar(teclado), null);
-                        case "4" -> depositar(teclado, cliente);
-                        case "5" -> sacar(teclado, cliente);
-                        case "6" -> transferir(teclado, cliente);
-                        case "7" -> enviar(cliente, "/contas/me/extrato?pagina=0&tamanho=20",
+                        case "3" -> enviar(cliente, "GET", "/contas/me", autenticar(teclado), null);
+                        case "4" -> atualizarCadastro(teclado, cliente);
+                        case "5" -> alterarSenha(teclado, cliente);
+                        case "6" -> enviar(cliente, "GET", "/contas/me/extrato?pagina=0&tamanho=20",
                                 autenticar(teclado), null);
+                        case "7" -> depositar(teclado, cliente);
+                        case "8" -> sacar(teclado, cliente);
+                        case "9" -> transferir(teclado, cliente);
+                        case "10" -> encerrarConta(teclado, cliente);
                         case "0" -> {
                             return;
                         }
@@ -84,7 +91,69 @@ public class ClienteBanco {
                 }
                 """.formatted(json(titular), json(cpf), json(email), json(cep), json(senha));
 
-        enviar(cliente, "/contas", null, corpo);
+        enviar(cliente, "POST", "/contas", null, corpo);
+    }
+
+    private static void atualizarCadastro(Scanner teclado, HttpClient cliente)
+            throws IOException, InterruptedException {
+        String autorizacao = autenticar(teclado);
+        System.out.println("Deixe em branco os campos que deseja manter.");
+        String titular = ler(teclado, "Novo nome fictício").strip();
+        String email = ler(teclado, "Novo e-mail fictício").strip();
+        String cep = ler(teclado, "Novo CEP (ex. 06020-190)").strip();
+
+        if (titular.isEmpty() && email.isEmpty() && cep.isEmpty()) {
+            throw new IllegalArgumentException("Informe pelo menos um campo cadastral.");
+        }
+
+        var campos = new StringJoiner(", ", "{", "}");
+        if (!titular.isEmpty()) {
+            campos.add("\"titular\": " + json(titular));
+        }
+        if (!email.isEmpty()) {
+            campos.add("\"email\": " + json(email));
+        }
+        if (!cep.isEmpty()) {
+            campos.add("\"cep\": " + json(cep));
+        }
+
+        if (enviar(cliente, "PATCH", "/contas/me", autorizacao, campos.toString()) == 204) {
+            System.out.println("Dados cadastrais atualizados.");
+        }
+    }
+
+    private static void alterarSenha(Scanner teclado, HttpClient cliente)
+            throws IOException, InterruptedException {
+        String cpf = ler(teclado, "CPF da conta").strip();
+        String senhaAtual = ler(teclado, "Senha atual da conta");
+        String novaSenha = ler(teclado, "Nova senha da demo (8 a 64 caracteres, até 72 bytes em UTF-8)");
+
+        String corpo = """
+                {"senhaAtual": %s, "novaSenha": %s}
+                """.formatted(json(senhaAtual), json(novaSenha));
+
+        if (enviar(cliente, "PATCH", "/contas/me/senha", basic(cpf, senhaAtual), corpo) == 204) {
+            System.out.println("Senha alterada. Use a nova senha nas próximas operações.");
+        }
+    }
+
+    private static void encerrarConta(Scanner teclado, HttpClient cliente)
+            throws IOException, InterruptedException {
+        String cpf = ler(teclado, "CPF da conta").strip();
+        System.out.println("O encerramento exige saldo zero e revoga o acesso à conta.");
+        if (!ler(teclado, "Digite SIM para encerrar a conta").strip().equalsIgnoreCase("SIM")) {
+            System.out.println("Encerramento cancelado.");
+            return;
+        }
+
+        String senhaAtual = ler(teclado, "Confirme a senha atual da conta");
+        String corpo = """
+                {"senhaAtual": %s}
+                """.formatted(json(senhaAtual));
+
+        if (enviar(cliente, "DELETE", "/contas/me", basic(cpf, senhaAtual), corpo) == 204) {
+            System.out.println("Conta encerrada.");
+        }
     }
 
     private static void depositar(Scanner teclado, HttpClient cliente)
@@ -95,7 +164,7 @@ public class ClienteBanco {
                 {"valor": %s}
                 """.formatted(valor);
 
-        enviar(cliente, "/contas/me/depositos", autorizacao, corpo);
+        enviar(cliente, "POST", "/contas/me/depositos", autorizacao, corpo);
     }
 
     private static void sacar(Scanner teclado, HttpClient cliente)
@@ -108,7 +177,7 @@ public class ClienteBanco {
                 {"valor": %s, "senha": %s}
                 """.formatted(valor, json(senha));
 
-        enviar(cliente, "/contas/me/saques", basic(cpf, senha), corpo);
+        enviar(cliente, "POST", "/contas/me/saques", basic(cpf, senha), corpo);
     }
 
     private static void transferir(Scanner teclado, HttpClient cliente)
@@ -122,7 +191,7 @@ public class ClienteBanco {
                 {"cpfDestino": %s, "valor": %s, "senha": %s}
                 """.formatted(json(destino), valor, json(senha));
 
-        enviar(cliente, "/transferencias", basic(cpf, senha), corpo);
+        enviar(cliente, "POST", "/transferencias", basic(cpf, senha), corpo);
     }
 
     private static String lerValor(Scanner teclado) {
@@ -142,7 +211,7 @@ public class ClienteBanco {
         return valor.toPlainString();
     }
 
-    private static void enviar(HttpClient cliente, String caminho, String autorizacao, String corpo)
+    private static int enviar(HttpClient cliente, String metodo, String caminho, String autorizacao, String corpo)
             throws IOException, InterruptedException {
         var requisicao = HttpRequest.newBuilder(URI.create(API + caminho))
                 .timeout(Duration.ofSeconds(120))
@@ -152,17 +221,20 @@ public class ClienteBanco {
             requisicao.header("Authorization", autorizacao);
         }
 
-        if (corpo == null) {
-            requisicao.GET();
-        } else {
-            requisicao.header("Content-Type", "application/json")
-                    .POST(HttpRequest.BodyPublishers.ofString(corpo));
+        if (corpo != null) {
+            requisicao.header("Content-Type", "application/json");
         }
 
+        requisicao.method(metodo, corpo == null
+                ? HttpRequest.BodyPublishers.noBody()
+                : HttpRequest.BodyPublishers.ofString(corpo));
         var resposta = cliente.send(requisicao.build(), HttpResponse.BodyHandlers.ofString());
 
         System.out.println("HTTP " + resposta.statusCode());
-        System.out.println(resposta.body());
+        if (!resposta.body().isEmpty()) {
+            System.out.println(resposta.body());
+        }
+        return resposta.statusCode();
     }
 
     private static String autenticar(Scanner teclado) {
